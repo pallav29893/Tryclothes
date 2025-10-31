@@ -496,9 +496,11 @@
     <script>
       let currentStream = null;
       let clothingImage = null;
+      let clothingModelUrl = null;
       let animationId = null;
       let currentPose = null;
       let isCameraActive = false;
+      let isModelLoaded = false;
 
       // Control synchronization
       function syncControls() {
@@ -643,12 +645,14 @@
       //   clothingImage.src = clothingImageUrl;
       // }
 
-      function loadClothingImage(clothingModelUrl) {
+      function loadClothingImage(modelUrl) {
       // Optional: check if <model-viewer> can load
       const modelViewer = document.querySelector("model-viewer");
 
       if (modelViewer) {
-        modelViewer.src = clothingModelUrl;
+        modelViewer.src = modelUrl;
+        clothingModelUrl = modelUrl;
+        isModelLoaded = true;
         showStatus("🎽 3D clothing model loaded!", "success");
         document.getElementById("poseStatus").textContent =
           "Clothing model ready - start camera to begin";
@@ -663,7 +667,7 @@
       document
         .getElementById("startCameraBtn")
         .addEventListener("click", () => {
-          if (!clothingImage || !clothingImage.complete) {
+          if (!isModelLoaded) {
             showStatus("❌ Please extract clothing first!", "error");
             return;
           }
@@ -757,7 +761,8 @@
           // Draw video frame
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-          // Draw clothing overlay if image is loaded
+          // Note: For 3D model rendering, we would need WebGL/Three.js integration
+          // Currently this is placeholder for 2D image overlay
           if (clothingImage && clothingImage.complete) {
             const enableTracking =
               document.getElementById("enableBodyTracking").checked;

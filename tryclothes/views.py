@@ -26,6 +26,7 @@ import torch
 import open3d as o3d
 from torchvision.transforms import Compose, Resize, ToTensor, Normalize
 import shutil
+import io
 
 model = hub.load("https://tfhub.dev/tensorflow/ssd_mobilenet_v2/2")
 print("Model loaded successfully!")
@@ -42,8 +43,19 @@ def load_midas_model():
     ])
     return midas, transform
 
-def estimate_depth(image_path, midas, transform):
-    img = Image.open(image_path).convert("RGB")
+def load_image_from_url(url):
+    try:
+        response = requests.get(url)
+        response.raise_for_status()  # Raise exception for bad status codes (4xx or 5xx)
+        img = Image.open(io.BytesIO(response.content)).convert("RGB")
+        return img
+    except requests.exceptions.RequestException as e:
+        print(f"Error downloading image: {e}")
+        return None
+
+
+def estimate_depth(image, midas, transform):
+    img = image.convert("RGB")
     input_tensor = transform(img).unsqueeze(0)
 
     with torch.no_grad():
@@ -53,22 +65,19 @@ def estimate_depth(image_path, midas, transform):
     return depth_map
 
 
-def depth_to_point_cloud(depth_map, image_path, scale=1.0):
-    # Use OpenCV to read image as NumPy array (not PIL!)
-    img = cv2.imread(image_path)
-    if img is None:
-        raise ValueError(f"Failed to read image: {image_path}")
-    
-    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    img = img.astype(np.float32) / 255.0
+def depth_to_point_cloud(depth_map, image, scale=1.0):
+    # Convert PIL Image to NumPy array
+    img = np.array(image).astype(np.float32) / 255.0  # Convert PIL image to numpy array (RGB)
 
     h, w = depth_map.shape
     xx, yy = np.meshgrid(np.arange(w), np.arange(h))
 
+    # Compute 3D coordinates
     x = (xx - w / 2) * depth_map / scale
     y = (yy - h / 2) * depth_map / scale
     z = depth_map
 
+    # Stack the points
     points = np.stack((x, -y, z), axis=-1).reshape(-1, 3)
     colors = img.reshape(-1, 3)
 
@@ -265,37 +274,45 @@ def scrape_product_image(request):
 import trimesh
 
 
+# Run all steps for 3D reconstruction from images
 def build_3d_model_from_images(image_urls):
-    try:
-        image_paths = []
-        for url in image_urls:
-            img_data = requests.get(url).content
-            path = f'/tmp/{uuid.uuid4()}.jpg'
-            with open(path, 'wb') as f:
-                f.write(img_data)
-            image_paths.append(path)
+    midas, transform = load_midas_model()
+    
+    # Step 1: Download and generate point clouds from depth maps
+    all_pcs = []
+    for url in image_urls:
+        print(f"Processing image: {url}")
 
-        # Generate the PLY model
-        result = reconstruct_mesh_from_images(image_paths)  # Must return a dict with 'model_path'
+        # Load image from URL into memory
+        image = load_image_from_url(url)
+        if image is None:
+            print(f"Failed to download image: {url}")
+            continue
 
-        ply_path = result.get("model_path")
-        if not ply_path or not ply_path.endswith(".ply"):
-            raise ValueError("Invalid model path or format")
+        # Generate depth map and point cloud
+        depth_map = estimate_depth(image, midas, transform)
+        pc = depth_to_point_cloud(depth_map, image)
+        all_pcs.append(pc)
 
-        # Convert to GLB using trimesh
-        mesh = trimesh.load(ply_path)
-        glb_filename = os.path.basename(ply_path).replace(".ply", ".glb")
-        glb_path = os.path.join("/tmp", glb_filename)
-        mesh.export(glb_path)
+    # Step 2: Combine point clouds
+    combined_pc = all_pcs[0]
+    for pc in all_pcs[1:]:
+        combined_pc += pc
 
-        return {
-            "model_path": glb_path,  # This will be the .glb path now
-            "message": "3D model (GLB) created"
-        }
+    # Step 3: Surface reconstruction using Poisson Surface Reconstruction
+    combined_pc = combined_pc.voxel_down_sample(voxel_size=2.0)
+    combined_pc.estimate_normals()
 
-    except Exception as e:
-        print(f"[ERROR in build_3d_model_from_images] {e}")
-        raise
+    # Create mesh using Poisson Surface Reconstruction
+    mesh, densities = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(combined_pc, depth=9)
+
+    # Step 4: Export the mesh (no need to save images)
+    output_mesh_path = "/tmp/3d_model.obj"
+    o3d.io.write_triangle_mesh(output_mesh_path, mesh)
+
+    print(f"3D model saved at {output_mesh_path}")
+    return {"model_path": output_mesh_path, "message": "3D model created successfully"}
+
 
 
 # def scrape_product_image(request):
@@ -434,3 +451,5 @@ def profile_edit(request):
         return redirect('profile') 
 
     return render(request, 'profile_edit.html', {'profile': profile})
+
+
